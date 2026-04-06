@@ -402,6 +402,7 @@ struct ChannelRuntimeContext {
     max_tool_result_chars: usize,
     context_token_budget: usize,
     debouncer: Arc<debounce::MessageDebouncer>,
+    tool_persistence: crate::config::schema::ToolPersistenceConfig,
 }
 
 #[derive(Clone)]
@@ -3034,6 +3035,7 @@ async fn process_channel_message(
                         ctx.max_tool_result_chars,
                         ctx.context_token_budget,
                         None, // shared_budget
+                        &ctx.tool_persistence,
                     ),
                     ),
                     ),
@@ -5610,6 +5612,7 @@ pub async fn start_channels(config: Config) -> Result<()> {
         debouncer: Arc::new(debounce::MessageDebouncer::new(Duration::from_millis(
             config.channels_config.debounce_ms,
         ))),
+        tool_persistence: config.agent.tool_persistence.clone(),
     });
 
     // Hydrate in-memory conversation histories from persisted JSONL session files.
@@ -6044,6 +6047,7 @@ mod tests {
             max_tool_result_chars: 0,
             context_token_budget: 0,
             debouncer: Arc::new(debounce::MessageDebouncer::new(Duration::ZERO)),
+            tool_persistence: crate::config::schema::ToolPersistenceConfig::default(),
         };
 
         assert!(compact_sender_history(&ctx, &sender));
@@ -6168,6 +6172,7 @@ mod tests {
             max_tool_result_chars: 0,
             context_token_budget: 0,
             debouncer: Arc::new(debounce::MessageDebouncer::new(Duration::ZERO)),
+            tool_persistence: crate::config::schema::ToolPersistenceConfig::default(),
         };
 
         append_sender_turn(&ctx, &sender, ChatMessage::user("hello"));
@@ -6249,6 +6254,7 @@ mod tests {
             max_tool_result_chars: 0,
             context_token_budget: 0,
             debouncer: Arc::new(debounce::MessageDebouncer::new(Duration::ZERO)),
+            tool_persistence: crate::config::schema::ToolPersistenceConfig::default(),
         };
 
         assert!(rollback_orphan_user_turn(&ctx, &sender, "pending"));
@@ -6347,6 +6353,7 @@ mod tests {
             max_tool_result_chars: 0,
             context_token_budget: 0,
             debouncer: Arc::new(debounce::MessageDebouncer::new(Duration::ZERO)),
+            tool_persistence: crate::config::schema::ToolPersistenceConfig::default(),
         };
 
         assert!(rollback_orphan_user_turn(
@@ -6946,6 +6953,7 @@ BTC is currently around $65,000 based on latest tool output."#
             max_tool_result_chars: 0,
             context_token_budget: 0,
             debouncer: Arc::new(debounce::MessageDebouncer::new(Duration::ZERO)),
+            tool_persistence: crate::config::schema::ToolPersistenceConfig::default(),
         });
 
         process_channel_message(
@@ -7036,6 +7044,7 @@ BTC is currently around $65,000 based on latest tool output."#
             max_tool_result_chars: 0,
             context_token_budget: 0,
             debouncer: Arc::new(debounce::MessageDebouncer::new(Duration::ZERO)),
+            tool_persistence: crate::config::schema::ToolPersistenceConfig::default(),
         });
 
         process_channel_message(
@@ -7140,6 +7149,7 @@ BTC is currently around $65,000 based on latest tool output."#
             max_tool_result_chars: 0,
             context_token_budget: 0,
             debouncer: Arc::new(debounce::MessageDebouncer::new(Duration::ZERO)),
+            tool_persistence: crate::config::schema::ToolPersistenceConfig::default(),
         });
 
         process_channel_message(
@@ -7229,6 +7239,7 @@ BTC is currently around $65,000 based on latest tool output."#
             max_tool_result_chars: 0,
             context_token_budget: 0,
             debouncer: Arc::new(debounce::MessageDebouncer::new(Duration::ZERO)),
+            tool_persistence: crate::config::schema::ToolPersistenceConfig::default(),
         });
 
         process_channel_message(
@@ -7328,6 +7339,7 @@ BTC is currently around $65,000 based on latest tool output."#
             max_tool_result_chars: 0,
             context_token_budget: 0,
             debouncer: Arc::new(debounce::MessageDebouncer::new(Duration::ZERO)),
+            tool_persistence: crate::config::schema::ToolPersistenceConfig::default(),
         });
 
         process_channel_message(
@@ -7448,6 +7460,7 @@ BTC is currently around $65,000 based on latest tool output."#
             max_tool_result_chars: 0,
             context_token_budget: 0,
             debouncer: Arc::new(debounce::MessageDebouncer::new(Duration::ZERO)),
+            tool_persistence: crate::config::schema::ToolPersistenceConfig::default(),
         });
 
         process_channel_message(
@@ -7549,6 +7562,7 @@ BTC is currently around $65,000 based on latest tool output."#
             max_tool_result_chars: 0,
             context_token_budget: 0,
             debouncer: Arc::new(debounce::MessageDebouncer::new(Duration::ZERO)),
+            tool_persistence: crate::config::schema::ToolPersistenceConfig::default(),
         });
 
         process_channel_message(
@@ -7665,6 +7679,7 @@ BTC is currently around $65,000 based on latest tool output."#
             max_tool_result_chars: 0,
             context_token_budget: 0,
             debouncer: Arc::new(debounce::MessageDebouncer::new(Duration::ZERO)),
+            tool_persistence: crate::config::schema::ToolPersistenceConfig::default(),
         });
 
         process_channel_message(
@@ -7769,6 +7784,7 @@ BTC is currently around $65,000 based on latest tool output."#
             max_tool_result_chars: 0,
             context_token_budget: 0,
             debouncer: Arc::new(debounce::MessageDebouncer::new(Duration::ZERO)),
+            tool_persistence: crate::config::schema::ToolPersistenceConfig::default(),
         });
 
         process_channel_message(
@@ -7863,6 +7879,7 @@ BTC is currently around $65,000 based on latest tool output."#
             max_tool_result_chars: 0,
             context_token_budget: 0,
             debouncer: Arc::new(debounce::MessageDebouncer::new(Duration::ZERO)),
+            tool_persistence: crate::config::schema::ToolPersistenceConfig::default(),
         });
 
         process_channel_message(
@@ -8080,6 +8097,7 @@ BTC is currently around $65,000 based on latest tool output."#
             max_tool_result_chars: 0,
             context_token_budget: 0,
             debouncer: Arc::new(debounce::MessageDebouncer::new(Duration::ZERO)),
+            tool_persistence: crate::config::schema::ToolPersistenceConfig::default(),
         });
 
         let (tx, rx) = tokio::sync::mpsc::channel::<traits::ChannelMessage>(4);
@@ -8192,6 +8210,7 @@ BTC is currently around $65,000 based on latest tool output."#
             max_tool_result_chars: 0,
             context_token_budget: 0,
             debouncer: Arc::new(debounce::MessageDebouncer::new(Duration::ZERO)),
+            tool_persistence: crate::config::schema::ToolPersistenceConfig::default(),
         });
 
         let (tx, rx) = tokio::sync::mpsc::channel::<traits::ChannelMessage>(8);
@@ -8323,6 +8342,7 @@ BTC is currently around $65,000 based on latest tool output."#
             max_tool_result_chars: 0,
             context_token_budget: 0,
             debouncer: Arc::new(debounce::MessageDebouncer::new(Duration::ZERO)),
+            tool_persistence: crate::config::schema::ToolPersistenceConfig::default(),
         });
 
         let (tx, rx) = tokio::sync::mpsc::channel::<traits::ChannelMessage>(8);
@@ -8451,6 +8471,7 @@ BTC is currently around $65,000 based on latest tool output."#
             max_tool_result_chars: 0,
             context_token_budget: 0,
             debouncer: Arc::new(debounce::MessageDebouncer::new(Duration::ZERO)),
+            tool_persistence: crate::config::schema::ToolPersistenceConfig::default(),
         });
 
         let (tx, rx) = tokio::sync::mpsc::channel::<traits::ChannelMessage>(8);
@@ -8557,6 +8578,7 @@ BTC is currently around $65,000 based on latest tool output."#
             max_tool_result_chars: 0,
             context_token_budget: 0,
             debouncer: Arc::new(debounce::MessageDebouncer::new(Duration::ZERO)),
+            tool_persistence: crate::config::schema::ToolPersistenceConfig::default(),
         });
 
         process_channel_message(
@@ -8644,6 +8666,7 @@ BTC is currently around $65,000 based on latest tool output."#
             max_tool_result_chars: 0,
             context_token_budget: 0,
             debouncer: Arc::new(debounce::MessageDebouncer::new(Duration::ZERO)),
+            tool_persistence: crate::config::schema::ToolPersistenceConfig::default(),
         });
 
         process_channel_message(
@@ -8731,6 +8754,7 @@ BTC is currently around $65,000 based on latest tool output."#
             max_tool_result_chars: 0,
             context_token_budget: 0,
             debouncer: Arc::new(debounce::MessageDebouncer::new(Duration::ZERO)),
+            tool_persistence: crate::config::schema::ToolPersistenceConfig::default(),
         });
 
         process_channel_message(
@@ -9523,6 +9547,7 @@ BTC is currently around $65,000 based on latest tool output."#
             max_tool_result_chars: 0,
             context_token_budget: 0,
             debouncer: Arc::new(debounce::MessageDebouncer::new(Duration::ZERO)),
+            tool_persistence: crate::config::schema::ToolPersistenceConfig::default(),
         });
 
         process_channel_message(
@@ -9664,6 +9689,7 @@ BTC is currently around $65,000 based on latest tool output."#
             max_tool_result_chars: 0,
             context_token_budget: 0,
             debouncer: Arc::new(debounce::MessageDebouncer::new(Duration::ZERO)),
+            tool_persistence: crate::config::schema::ToolPersistenceConfig::default(),
         });
 
         process_channel_message(
@@ -9848,6 +9874,7 @@ BTC is currently around $65,000 based on latest tool output."#
             max_tool_result_chars: 0,
             context_token_budget: 0,
             debouncer: Arc::new(debounce::MessageDebouncer::new(Duration::ZERO)),
+            tool_persistence: crate::config::schema::ToolPersistenceConfig::default(),
         });
 
         process_channel_message(
@@ -9964,6 +9991,7 @@ BTC is currently around $65,000 based on latest tool output."#
             max_tool_result_chars: 0,
             context_token_budget: 0,
             debouncer: Arc::new(debounce::MessageDebouncer::new(Duration::ZERO)),
+            tool_persistence: crate::config::schema::ToolPersistenceConfig::default(),
         });
 
         process_channel_message(
@@ -10551,6 +10579,7 @@ This is an example JSON object for profile settings."#;
             max_tool_result_chars: 0,
             context_token_budget: 0,
             debouncer: Arc::new(debounce::MessageDebouncer::new(Duration::ZERO)),
+            tool_persistence: crate::config::schema::ToolPersistenceConfig::default(),
         });
 
         // Simulate a photo attachment message with [IMAGE:] marker.
@@ -10647,6 +10676,7 @@ This is an example JSON object for profile settings."#;
             max_tool_result_chars: 0,
             context_token_budget: 0,
             debouncer: Arc::new(debounce::MessageDebouncer::new(Duration::ZERO)),
+            tool_persistence: crate::config::schema::ToolPersistenceConfig::default(),
         });
 
         process_channel_message(
@@ -10777,6 +10807,7 @@ This is an example JSON object for profile settings."#;
             debouncer: Arc::new(debounce::MessageDebouncer::new(std::time::Duration::ZERO)),
             media_pipeline: crate::config::MediaPipelineConfig::default(),
             transcription_config: crate::config::TranscriptionConfig::default(),
+            tool_persistence: crate::config::schema::ToolPersistenceConfig::default(),
         });
 
         process_channel_message(
@@ -10951,6 +10982,7 @@ This is an example JSON object for profile settings."#;
             max_tool_result_chars: 0,
             context_token_budget: 0,
             debouncer: Arc::new(debounce::MessageDebouncer::new(Duration::ZERO)),
+            tool_persistence: crate::config::schema::ToolPersistenceConfig::default(),
         });
 
         process_channel_message(
@@ -11071,6 +11103,7 @@ This is an example JSON object for profile settings."#;
             max_tool_result_chars: 0,
             context_token_budget: 0,
             debouncer: Arc::new(debounce::MessageDebouncer::new(Duration::ZERO)),
+            tool_persistence: crate::config::schema::ToolPersistenceConfig::default(),
         });
 
         process_channel_message(
@@ -11183,6 +11216,7 @@ This is an example JSON object for profile settings."#;
             max_tool_result_chars: 0,
             context_token_budget: 0,
             debouncer: Arc::new(debounce::MessageDebouncer::new(Duration::ZERO)),
+            tool_persistence: crate::config::schema::ToolPersistenceConfig::default(),
         });
 
         process_channel_message(
@@ -11315,6 +11349,7 @@ This is an example JSON object for profile settings."#;
             max_tool_result_chars: 0,
             context_token_budget: 0,
             debouncer: Arc::new(debounce::MessageDebouncer::new(Duration::ZERO)),
+            tool_persistence: crate::config::schema::ToolPersistenceConfig::default(),
         });
 
         process_channel_message(
@@ -11588,6 +11623,7 @@ This is an example JSON object for profile settings."#;
             max_tool_result_chars: 0,
             context_token_budget: 0,
             debouncer: Arc::new(debounce::MessageDebouncer::new(Duration::ZERO)),
+            tool_persistence: crate::config::schema::ToolPersistenceConfig::default(),
         });
 
         let (tx, rx) = tokio::sync::mpsc::channel::<traits::ChannelMessage>(8);

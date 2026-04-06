@@ -279,6 +279,104 @@ tokio::task_local! {
     pub(crate) static TOOL_CHOICE_OVERRIDE: Option<String>;
 }
 
+// ── Phase Guidance ───────────────────────────────────────────────
+
+/// Implicit execution phase detected from tool usage patterns.
+/// Used to inject phase-specific guidance when the model stops early.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AgentPhase {
+    /// Needs more web searches to discover relevant entities.
+    Discover,
+    /// Has searches but needs primary source verification via web_fetch / APIs.
+    Verify,
+    /// Has enough data, should assemble the final answer.
+    Build,
+}
+
+/// Detect the current phase based on cumulative tool usage.
+fn detect_phase(
+    search_calls: usize,
+    fetch_calls: usize,
+    action_calls: usize,
+    min_searches: usize,
+    min_fetches: usize,
+) -> AgentPhase {
+    // Action-heavy tasks (exec, file_write, memory) skip search/fetch requirements
+    if action_calls > 0 && search_calls == 0 && fetch_calls == 0 {
+        return AgentPhase::Build;
+    }
+    if search_calls < min_searches {
+        AgentPhase::Discover
+    } else if fetch_calls < min_fetches {
+        AgentPhase::Verify
+    } else {
+        AgentPhase::Build
+    }
+}
+
+/// Check if a response contains evidence of tool usage — specific data points,
+/// URLs, numbers, structured output — indicating the model used tools rather
+/// than generating from training data alone.
+fn has_tool_evidence(text: &str) -> bool {
+    if text.len() < 50 {
+        return false;
+    }
+    let mut signals = 0u8;
+
+    // Primary source indicators (strong signals — API or official site data)
+    let has_api_source = text.contains("api.github.com")
+        || text.contains("GitHub API")
+        || text.contains("Crunchbase")
+        || text.contains("official website")
+        || text.contains("pricing page");
+    if has_api_source {
+        signals += 2;
+    }
+
+    // URLs present (any real links)
+    if text.contains("http://") || text.contains("https://") {
+        signals += 1;
+    }
+
+    // Structured data (tables with 3+ rows)
+    if text.lines().filter(|l| l.contains('|')).count() >= 3 {
+        signals += 1;
+    }
+
+    // Source attribution
+    if text.contains("Source:") || text.contains("Retrieved:") || text.contains("Verified:") {
+        signals += 1;
+    }
+
+    // Specific numeric data (prices, percentages, counts, dates)
+    let has_data = text.chars().any(|c| c == '$' || c == '%')
+        && text.chars().filter(|c| c.is_ascii_digit()).count() > 3;
+    if has_data {
+        signals += 1;
+    }
+
+    // Real entity names (@ handles, specific dates, version numbers)
+    let has_specifics = text.contains('@')
+        || text.contains("v1.") || text.contains("v2.")
+        || text.contains("2025") || text.contains("2026");
+    if has_specifics {
+        signals += 1;
+    }
+
+    // Penalty: response relies on secondary sources without verification
+    let secondary_only = (text.contains("Medium")
+        || text.contains("dev.to")
+        || text.contains("blog post")
+        || text.contains("According to a blog")
+        || text.contains("listicle"))
+        && !has_api_source;
+    if secondary_only {
+        signals = signals.saturating_sub(1);
+    }
+
+    signals >= 2
+}
+
 /// Convert a tool registry to OpenAI function-calling format for native tool support.
 fn tools_to_openai_format(tools_registry: &[Box<dyn Tool>]) -> Vec<serde_json::Value> {
     tools_registry
@@ -2159,6 +2257,7 @@ pub(crate) async fn agent_turn(
         0,    // max_tool_result_chars: 0 = disabled (legacy callers)
         0,    // context_token_budget: 0 = disabled (legacy callers)
         None, // shared_budget: no shared budget for legacy callers
+        &crate::config::schema::ToolPersistenceConfig::default(),
     )
     .await
 }
@@ -2297,6 +2396,7 @@ pub(crate) async fn run_tool_call_loop(
     max_tool_result_chars: usize,
     context_token_budget: usize,
     shared_budget: Option<Arc<std::sync::atomic::AtomicUsize>>,
+    tool_persistence: &crate::config::schema::ToolPersistenceConfig,
 ) -> Result<String> {
     let max_iterations = if max_tool_iterations == 0 {
         DEFAULT_MAX_TOOL_ITERATIONS
@@ -2313,6 +2413,26 @@ pub(crate) async fn run_tool_call_loop(
         .collect();
     let mut consecutive_identical_outputs: usize = 0;
     let mut last_tool_output_hash: Option<u64> = None;
+
+    // ── Tool persistence state ───────────────────────────────────
+    let mut total_tool_calls: usize = 0;
+    let mut nudges_injected: usize = 0;
+    let mut search_calls: usize = 0;
+    let mut fetch_calls: usize = 0;
+    let mut action_calls: usize = 0;
+    let mut last_phase = AgentPhase::Discover;
+    let is_simple_query = if tool_persistence.enabled && tool_persistence.simple_query_bypass {
+        history
+            .iter()
+            .rfind(|m| m.role == "user")
+            .map(|m| {
+                crate::agent::eval::estimate_complexity(&m.content)
+                    == crate::agent::eval::ComplexityTier::Simple
+            })
+            .unwrap_or(false)
+    } else {
+        false
+    };
 
     let mut loop_detector = crate::agent::loop_detector::LoopDetector::new(
         crate::agent::loop_detector::LoopDetectorConfig {
@@ -2538,7 +2658,17 @@ pub(crate) async fn run_tool_call_loop(
         );
         let mut streamed_live_deltas = false;
 
-        let chat_result = if should_consume_provider_stream {
+        // ── Tool persistence: force tool_choice for early iterations ─
+        let tc_override: Option<String> = if tool_persistence.enabled
+            && iteration < tool_persistence.force_tool_iterations
+        {
+            Some("any".to_string())
+        } else {
+            None
+        };
+
+        let chat_result = TOOL_CHOICE_OVERRIDE.scope(tc_override, async {
+        if should_consume_provider_stream {
             match consume_provider_streaming_response(
                 active_provider,
                 &prepared_messages.messages,
@@ -2649,7 +2779,8 @@ pub(crate) async fn run_tool_call_loop(
                     }
                 }
             }
-        };
+        }
+        }).await;
 
         let (
             response_text,
@@ -2857,6 +2988,138 @@ pub(crate) async fn run_tool_call_loop(
         }
 
         if tool_calls.is_empty() {
+            // ── Tool persistence: nudge if model stopped too early ──
+            // Action-only tasks (exec, file_write) with no searches/fetches
+            // shouldn't be forced to hit min_tool_calls — they're not research tasks.
+            let is_action_task = action_calls > 0 && search_calls == 0 && fetch_calls == 0;
+            let needs_more_tools = tool_persistence.enabled
+                && !is_simple_query
+                && !is_action_task
+                && nudges_injected < tool_persistence.max_nudges
+                && total_tool_calls < tool_persistence.min_tool_calls;
+
+            let needs_evidence = tool_persistence.enabled
+                && tool_persistence.validate_evidence
+                && !is_simple_query
+                && !is_action_task
+                && nudges_injected < tool_persistence.max_nudges
+                && total_tool_calls > 0
+                && !has_tool_evidence(&display_text);
+
+            if needs_more_tools || needs_evidence {
+                nudges_injected += 1;
+
+                let current_phase = detect_phase(
+                    search_calls,
+                    fetch_calls,
+                    action_calls,
+                    tool_persistence.min_searches,
+                    tool_persistence.min_fetches,
+                );
+
+                let nudge = if !tool_persistence.phase_guidance {
+                    // Generic nudge (backwards compatible)
+                    if needs_more_tools {
+                        format!(
+                            "[Agent Guidance] You made {} tool call(s) but this task requires \
+                             more work. Use web_search, web_fetch, browser, or exec to gather \
+                             real data. Do NOT answer from memory. Continue working.",
+                            total_tool_calls
+                        )
+                    } else {
+                        "[Agent Guidance] Your response lacks verified data from primary sources. \
+                         Verify from primary sources: GitHub repos → GitHub API, \
+                         companies → official website, people → site:x.com. \
+                         Include specific URLs, numbers, and dates."
+                            .to_string()
+                    }
+                } else {
+                    // Phase-aware nudge
+                    match current_phase {
+                        AgentPhase::Discover => format!(
+                            "[Agent Guidance — DISCOVER phase] You made {} search(es) but this \
+                             task needs more research before answering. Next steps:\n\
+                             - Use web_search with different queries to find all relevant entities\n\
+                             - Try: web_search(\"<topic> 2026\"), web_search(\"<topic> comparison\")\n\
+                             - Don't answer yet — search first, from multiple angles.",
+                            search_calls
+                        ),
+                        AgentPhase::Verify => format!(
+                            "[Agent Guidance — VERIFY phase] You found entities via search \
+                             ({} searches) but only made {} fetch(es) to primary sources. \
+                             Next steps:\n\
+                             - Use web_fetch on official websites (company.com/pricing, about pages)\n\
+                             - Use web_fetch on APIs (https://api.github.com/repos/OWNER/REPO)\n\
+                             - Verify each entity from its primary source before answering.",
+                            search_calls, fetch_calls
+                        ),
+                        AgentPhase::Build =>
+                            "[Agent Guidance — BUILD phase] You have search and verification \
+                             data. Now build a structured answer:\n\
+                             - Use tables for comparisons\n\
+                             - Include source URLs for each data point\n\
+                             - Note which data came from primary sources vs secondary\n\
+                             - Make it specific and actionable."
+                                .to_string(),
+                    }
+                };
+
+                // ── Phase transition logging ─────────────────────
+                if tool_persistence.phase_guidance && current_phase != last_phase {
+                    tracing::info!(
+                        from = ?last_phase,
+                        to = ?current_phase,
+                        elapsed_ms = loop_started_at.elapsed().as_millis() as u64,
+                        "tool_persistence: phase transition"
+                    );
+                    last_phase = current_phase;
+                }
+
+                // ── Per-phase runaway detection ──────────────────
+                if tool_persistence.phase_guidance {
+                    let phase_count = match current_phase {
+                        AgentPhase::Discover => search_calls,
+                        AgentPhase::Verify => fetch_calls,
+                        AgentPhase::Build => 0,
+                    };
+                    if phase_count > tool_persistence.max_calls_per_phase {
+                        tracing::warn!(
+                            phase = ?current_phase,
+                            count = phase_count,
+                            max = tool_persistence.max_calls_per_phase,
+                            "tool_persistence: phase cap exceeded, agent stuck in phase"
+                        );
+                    }
+                    // Phase skip detection
+                    if search_calls == 0 && fetch_calls > 0 {
+                        tracing::warn!(
+                            searches = search_calls,
+                            fetches = fetch_calls,
+                            "tool_persistence: agent skipped DISCOVER phase"
+                        );
+                    }
+                }
+
+                tracing::info!(
+                    nudges = nudges_injected,
+                    tools = total_tool_calls,
+                    searches = search_calls,
+                    fetches = fetch_calls,
+                    actions = action_calls,
+                    phase = ?if tool_persistence.phase_guidance {
+                        Some(current_phase)
+                    } else {
+                        None
+                    },
+                    "tool_persistence: injecting continuation nudge"
+                );
+                if !response_text.is_empty() {
+                    history.push(ChatMessage::assistant(response_text.clone()));
+                }
+                history.push(ChatMessage::system(nudge));
+                continue;
+            }
+
             runtime_trace::record_event(
                 "turn_final_response",
                 Some(channel_name),
@@ -2870,6 +3133,28 @@ pub(crate) async fn run_tool_call_loop(
                     "text": scrub_credentials(&display_text),
                 }),
             );
+            // ── Phase summary on accepted response ─────────────
+            if tool_persistence.phase_guidance {
+                let final_phase = detect_phase(
+                    search_calls,
+                    fetch_calls,
+                    action_calls,
+                    tool_persistence.min_searches,
+                    tool_persistence.min_fetches,
+                );
+                tracing::info!(
+                    final_phase = ?final_phase,
+                    searches = search_calls,
+                    fetches = fetch_calls,
+                    actions = action_calls,
+                    total_tools = total_tool_calls,
+                    nudges = nudges_injected,
+                    iterations = iteration + 1,
+                    elapsed_ms = loop_started_at.elapsed().as_millis() as u64,
+                    "tool_persistence: turn complete"
+                );
+            }
+
             // No tool calls — this is the final response.
             // If a streaming sender is provided, relay the text in small chunks
             // so the channel can progressively update the draft message.
@@ -3290,6 +3575,16 @@ pub(crate) async fn run_tool_call_loop(
                 "<tool_result name=\"{}\">\n{}\n</tool_result>",
                 tool_name, result_output
             );
+        }
+
+        // ── Tool persistence: track cumulative tool calls ────────
+        total_tool_calls += tool_calls.len();
+        for call in &tool_calls {
+            match call.name.as_str() {
+                "web_search_tool" => search_calls += 1,
+                "web_fetch" | "http_request" => fetch_calls += 1,
+                _ => action_calls += 1,
+            }
         }
 
         // ── Time-gated loop detection ──────────────────────────
@@ -3980,6 +4275,7 @@ pub async fn run(
                 config.agent.max_tool_result_chars,
                 config.agent.max_context_tokens,
                 None, // shared_budget
+                &config.agent.tool_persistence,
             )
             .await
             {
@@ -4286,6 +4582,7 @@ pub async fn run(
                     config.agent.max_tool_result_chars,
                     config.agent.max_context_tokens,
                     None, // shared_budget
+                    &config.agent.tool_persistence,
                 )
                 .await
                 {
@@ -5799,6 +6096,7 @@ mod tests {
             0,
             0,
             None,
+            &crate::config::schema::ToolPersistenceConfig::default(),
         )
         .await
         .expect_err("provider without vision support should fail");
@@ -5854,6 +6152,7 @@ mod tests {
             0,
             0,
             None,
+            &crate::config::schema::ToolPersistenceConfig::default(),
         )
         .await
         .expect_err("oversized payload must fail");
@@ -5903,6 +6202,7 @@ mod tests {
             0,
             0,
             None,
+            &crate::config::schema::ToolPersistenceConfig::default(),
         )
         .await
         .expect("valid multimodal payload should pass");
@@ -5951,6 +6251,7 @@ mod tests {
             0,
             0,
             None,
+            &crate::config::schema::ToolPersistenceConfig::default(),
         )
         .await
         .expect_err("should fail without vision_provider config");
@@ -6006,6 +6307,7 @@ mod tests {
             0,
             0,
             None,
+            &crate::config::schema::ToolPersistenceConfig::default(),
         )
         .await
         .expect_err("should fail when vision provider cannot be created");
@@ -6061,6 +6363,7 @@ mod tests {
             0,
             0,
             None,
+            &crate::config::schema::ToolPersistenceConfig::default(),
         )
         .await
         .expect("text-only messages should succeed with default provider");
@@ -6117,6 +6420,7 @@ mod tests {
             0,
             0,
             None,
+            &crate::config::schema::ToolPersistenceConfig::default(),
         )
         .await
         .expect_err("should fail due to nonexistent vision provider");
@@ -6171,6 +6475,7 @@ mod tests {
             0,
             0,
             None,
+            &crate::config::schema::ToolPersistenceConfig::default(),
         )
         .await
         .expect("empty image markers should not trigger vision routing");
@@ -6225,6 +6530,7 @@ mod tests {
             0,
             0,
             None,
+            &crate::config::schema::ToolPersistenceConfig::default(),
         )
         .await
         .expect_err("should attempt vision provider creation for multiple images");
@@ -6362,6 +6668,7 @@ mod tests {
             0,
             0,
             None,
+            &crate::config::schema::ToolPersistenceConfig::default(),
         )
         .await
         .expect("parallel execution should complete");
@@ -6436,6 +6743,7 @@ mod tests {
             0,
             0,
             None,
+            &crate::config::schema::ToolPersistenceConfig::default(),
         )
         .await
         .expect("cron_add delivery defaults should be injected");
@@ -6502,6 +6810,7 @@ mod tests {
             0,
             0,
             None,
+            &crate::config::schema::ToolPersistenceConfig::default(),
         )
         .await
         .expect("explicit delivery mode should be preserved");
@@ -6563,6 +6872,7 @@ mod tests {
             0,
             0,
             None,
+            &crate::config::schema::ToolPersistenceConfig::default(),
         )
         .await
         .expect("loop should finish after deduplicating repeated calls");
@@ -6636,6 +6946,7 @@ mod tests {
             0,
             0,
             None,
+            &crate::config::schema::ToolPersistenceConfig::default(),
         )
         .await
         .expect("non-interactive shell should succeed for low-risk command");
@@ -6700,6 +7011,7 @@ mod tests {
             0,
             0,
             None,
+            &crate::config::schema::ToolPersistenceConfig::default(),
         )
         .await
         .expect("loop should finish with exempt tool executing twice");
@@ -6784,6 +7096,7 @@ mod tests {
             0,
             0,
             None,
+            &crate::config::schema::ToolPersistenceConfig::default(),
         )
         .await
         .expect("loop should complete");
@@ -6845,6 +7158,7 @@ mod tests {
             0,
             0,
             None,
+            &crate::config::schema::ToolPersistenceConfig::default(),
         )
         .await
         .expect("native fallback id flow should complete");
@@ -6930,6 +7244,7 @@ mod tests {
             0,
             0,
             None,
+            &crate::config::schema::ToolPersistenceConfig::default(),
         )
         .await
         .expect("native tool-call text should be relayed through on_delta");
@@ -6999,6 +7314,7 @@ mod tests {
             0,
             0,
             None,
+            &crate::config::schema::ToolPersistenceConfig::default(),
         )
         .await
         .expect("streaming provider should complete");
@@ -7070,6 +7386,7 @@ mod tests {
             0,
             0,
             None,
+            &crate::config::schema::ToolPersistenceConfig::default(),
         )
         .await
         .expect("streaming tool loop should execute tool and finish");
@@ -7145,6 +7462,7 @@ mod tests {
             0,
             0,
             None,
+            &crate::config::schema::ToolPersistenceConfig::default(),
         )
         .await
         .expect("native streaming events should preserve tool loop semantics");
@@ -7229,6 +7547,7 @@ mod tests {
             0,
             0,
             None,
+            &crate::config::schema::ToolPersistenceConfig::default(),
         )
         .await
         .expect("routed streaming provider should complete");
@@ -9242,6 +9561,7 @@ Let me check the result."#;
             0,
             0,
             None,
+            &crate::config::schema::ToolPersistenceConfig::default(),
         )
         .await
         .expect("tool loop should complete");
@@ -9399,6 +9719,7 @@ Let me check the result."#;
                     0,
                     0,
                     None,
+                    &crate::config::schema::ToolPersistenceConfig::default(),
                 ),
             )
             .await
@@ -9481,6 +9802,7 @@ Let me check the result."#;
                     0,
                     0,
                     None,
+                    &crate::config::schema::ToolPersistenceConfig::default(),
                 ),
             )
             .await
@@ -9539,6 +9861,7 @@ Let me check the result."#;
             0,
             0,
             None,
+            &crate::config::schema::ToolPersistenceConfig::default(),
         )
         .await
         .expect("should succeed without cost scope");

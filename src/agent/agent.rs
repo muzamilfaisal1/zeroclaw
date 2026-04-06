@@ -778,6 +778,28 @@ impl Agent {
 
         let effective_model = self.classify_model(user_message);
 
+        // ── Tool persistence state ───────────────────────────────
+        let mut total_tool_calls: usize = 0;
+        let mut nudges_injected: usize = 0;
+        let mut search_calls: usize = 0;
+        let mut fetch_calls: usize = 0;
+        let mut action_calls: usize = 0;
+        let is_simple = self.config.tool_persistence.enabled
+            && self.config.tool_persistence.simple_query_bypass
+            && self
+                .history
+                .iter()
+                .rev()
+                .find_map(|m| match m {
+                    ConversationMessage::Chat(c) if c.role == "user" => Some(&c.content),
+                    _ => None,
+                })
+                .map(|c| {
+                    crate::agent::eval::estimate_complexity(c)
+                        == crate::agent::eval::ComplexityTier::Simple
+                })
+                .unwrap_or(false);
+
         for _ in 0..self.config.max_tool_iterations {
             let messages = self.tool_dispatcher.to_provider_messages(&self.history);
 
@@ -849,6 +871,32 @@ impl Agent {
                     text
                 };
 
+                // ── Tool persistence: nudge if model stopped too early ──
+                if self.config.tool_persistence.enabled
+                    && !is_simple
+                    && nudges_injected < self.config.tool_persistence.max_nudges
+                    && total_tool_calls < self.config.tool_persistence.min_tool_calls
+                {
+                    nudges_injected += 1;
+                    tracing::info!(
+                        nudges = nudges_injected,
+                        tools = total_tool_calls,
+                        "tool_persistence: injecting continuation nudge (turn)"
+                    );
+                    self.history
+                        .push(ConversationMessage::Chat(ChatMessage::assistant(
+                            final_text.clone(),
+                        )));
+                    self.history
+                        .push(ConversationMessage::Chat(ChatMessage::system(format!(
+                            "[Agent Guidance] You made {} tool call(s) but this task requires \
+                             more work. Use your tools to gather real data. Do NOT answer from \
+                             memory. Continue working.",
+                            total_tool_calls
+                        ))));
+                    continue;
+                }
+
                 // Store in response cache (text-only, no tool calls)
                 if let (Some(cache), Some(key)) = (&self.response_cache, &cache_key) {
                     let token_count = response
@@ -885,6 +933,14 @@ impl Agent {
             });
 
             let results = self.execute_tools(&calls).await;
+            total_tool_calls += calls.len();
+            for call in &calls {
+                match call.name.as_str() {
+                    "web_search_tool" => search_calls += 1,
+                    "web_fetch" | "http_request" => fetch_calls += 1,
+                    _ => action_calls += 1,
+                }
+            }
             let formatted = self.tool_dispatcher.format_results(&results);
             self.history.push(formatted);
             self.trim_history();
@@ -951,6 +1007,28 @@ impl Agent {
             .push(ConversationMessage::Chat(ChatMessage::user(enriched)));
 
         let effective_model = self.classify_model(user_message);
+
+        // ── Tool persistence state ───────────────────────────────
+        let mut total_tool_calls_s: usize = 0;
+        let mut nudges_injected_s: usize = 0;
+        let mut search_calls_s: usize = 0;
+        let mut fetch_calls_s: usize = 0;
+        let mut action_calls_s: usize = 0;
+        let is_simple_s = self.config.tool_persistence.enabled
+            && self.config.tool_persistence.simple_query_bypass
+            && self
+                .history
+                .iter()
+                .rev()
+                .find_map(|m| match m {
+                    ConversationMessage::Chat(c) if c.role == "user" => Some(&c.content),
+                    _ => None,
+                })
+                .map(|c| {
+                    crate::agent::eval::estimate_complexity(c)
+                        == crate::agent::eval::ComplexityTier::Simple
+                })
+                .unwrap_or(false);
 
         // ── Turn loop ──────────────────────────────────────────────────
         for _ in 0..self.config.max_tool_iterations {
@@ -1115,6 +1193,32 @@ impl Agent {
                     text
                 };
 
+                // ── Tool persistence: nudge if model stopped too early ──
+                if self.config.tool_persistence.enabled
+                    && !is_simple_s
+                    && nudges_injected_s < self.config.tool_persistence.max_nudges
+                    && total_tool_calls_s < self.config.tool_persistence.min_tool_calls
+                {
+                    nudges_injected_s += 1;
+                    tracing::info!(
+                        nudges = nudges_injected_s,
+                        tools = total_tool_calls_s,
+                        "tool_persistence: injecting continuation nudge (turn_streamed)"
+                    );
+                    self.history
+                        .push(ConversationMessage::Chat(ChatMessage::assistant(
+                            final_text.clone(),
+                        )));
+                    self.history
+                        .push(ConversationMessage::Chat(ChatMessage::system(format!(
+                            "[Agent Guidance] You made {} tool call(s) but this task requires \
+                             more work. Use your tools to gather real data. Do NOT answer from \
+                             memory. Continue working.",
+                            total_tool_calls_s
+                        ))));
+                    continue;
+                }
+
                 // Store in response cache
                 if let (Some(cache), Some(key)) = (&self.response_cache, &cache_key) {
                     let token_count = response
@@ -1169,6 +1273,14 @@ impl Agent {
             }
 
             let results = self.execute_tools(&calls).await;
+            total_tool_calls_s += calls.len();
+            for call in &calls {
+                match call.name.as_str() {
+                    "web_search_tool" => search_calls_s += 1,
+                    "web_fetch" | "http_request" => fetch_calls_s += 1,
+                    _ => action_calls_s += 1,
+                }
+            }
 
             // Notify about each tool result
             for result in &results {

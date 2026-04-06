@@ -182,7 +182,16 @@ impl WebFetchTool {
 
     /// Perform the standard HTTP GET fetch and convert to text.
     async fn standard_fetch(&self, client: &reqwest::Client, url: &str) -> ToolResult {
-        let response = match client.get(url).send().await {
+        // Auto-inject GitHub token for api.github.com requests
+        let mut request = client.get(url);
+        if url.contains("api.github.com") {
+            if let Ok(token) = std::env::var("GITHUB_TOKEN") {
+                request = request
+                    .header("Authorization", format!("Bearer {token}"))
+                    .header("Accept", "application/vnd.github.v3+json");
+            }
+        }
+        let response = match request.send().await {
             Ok(r) => r,
             Err(e) => {
                 return ToolResult {

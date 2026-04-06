@@ -510,7 +510,19 @@ impl Provider for OpenRouterProvider {
             model: model.to_string(),
             messages: Self::convert_messages(request.messages),
             temperature,
-            tool_choice: tools.as_ref().map(|_| "auto".to_string()),
+            tool_choice: if tools.is_some() {
+                let ov = crate::agent::loop_::TOOL_CHOICE_OVERRIDE
+                    .try_with(Clone::clone)
+                    .ok()
+                    .flatten();
+                Some(match ov.as_deref() {
+                    Some("any") => "required".to_string(),
+                    Some(v) => v.to_string(),
+                    None => "auto".to_string(),
+                })
+            } else {
+                None
+            },
             tools,
             max_tokens: self.max_tokens,
         };
@@ -601,7 +613,19 @@ impl Provider for OpenRouterProvider {
             model: model.to_string(),
             messages: native_messages,
             temperature,
-            tool_choice: native_tools.as_ref().map(|_| "auto".to_string()),
+            tool_choice: if native_tools.is_some() {
+                let ov = crate::agent::loop_::TOOL_CHOICE_OVERRIDE
+                    .try_with(Clone::clone)
+                    .ok()
+                    .flatten();
+                Some(match ov.as_deref() {
+                    Some("any") => "required".to_string(),
+                    Some(v) => v.to_string(),
+                    None => "auto".to_string(),
+                })
+            } else {
+                None
+            },
             tools: native_tools,
             max_tokens: self.max_tokens,
         };

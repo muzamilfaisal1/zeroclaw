@@ -1381,6 +1381,117 @@ pub struct AgentConfig {
     /// behavior). Default: `2`.
     #[serde(default = "default_keep_tool_context_turns")]
     pub keep_tool_context_turns: usize,
+
+    /// Tool persistence enforcement — prevents premature loop exit by
+    /// enforcing minimum tool usage and validating response quality.
+    #[serde(default)]
+    pub tool_persistence: ToolPersistenceConfig,
+}
+
+// ── Tool Persistence ─────────────────────────────────────────────
+
+/// Configuration for tool persistence enforcement (`[agent.tool_persistence]`).
+///
+/// When enabled, the agent loop enforces minimum tool usage before accepting
+/// a text-only final response. This prevents models from short-circuiting
+/// to chatbot-style answers instead of doing real tool-driven work.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ToolPersistenceConfig {
+    /// Enable tool persistence enforcement. Default: `false`.
+    #[serde(default)]
+    pub enabled: bool,
+
+    /// Minimum number of tool calls before accepting a text-only response.
+    /// If the model stops using tools before reaching this threshold, a
+    /// continuation nudge is injected. Default: `3`.
+    #[serde(default = "default_min_tool_calls")]
+    pub min_tool_calls: usize,
+
+    /// Number of initial loop iterations where `tool_choice` is forced to
+    /// `"required"` / `"any"`. After this many iterations, `tool_choice`
+    /// reverts to `"auto"`. Default: `2`.
+    #[serde(default = "default_force_tool_iterations")]
+    pub force_tool_iterations: usize,
+
+    /// Maximum continuation nudges before accepting whatever the model
+    /// returns. Prevents infinite nudge loops. Default: `3`.
+    #[serde(default = "default_max_nudges")]
+    pub max_nudges: usize,
+
+    /// When `true`, the final response is validated for tool evidence
+    /// (URLs, data tables, specific numbers) before being accepted.
+    /// If validation fails and nudge budget remains, a nudge is injected.
+    /// Default: `false`.
+    #[serde(default)]
+    pub validate_evidence: bool,
+
+    /// When `true`, queries classified as simple (`ComplexityTier::Simple`)
+    /// bypass all persistence enforcement. Default: `true`.
+    #[serde(default = "default_simple_bypass")]
+    pub simple_query_bypass: bool,
+
+    /// When `true`, the nudge system is phase-aware: it detects which execution
+    /// phase the agent is in (discover/verify/build) and injects phase-specific
+    /// guidance instead of generic "use more tools" nudges. Default: `false`.
+    #[serde(default)]
+    pub phase_guidance: bool,
+
+    /// Minimum `web_search` calls before the agent moves past the DISCOVER
+    /// phase. If the model tries to give a final answer with fewer searches,
+    /// the nudge tells it to search more. Default: `2`.
+    #[serde(default = "default_min_searches")]
+    pub min_searches: usize,
+
+    /// Minimum `web_fetch` / API calls before the agent moves past the VERIFY
+    /// phase. If the model has searches but hasn't verified from primary
+    /// sources, the nudge tells it to fetch and verify. Default: `2`.
+    #[serde(default = "default_min_fetches")]
+    pub min_fetches: usize,
+
+    /// Max tool calls allowed per phase before warning. Prevents runaway
+    /// search loops where the agent keeps searching instead of progressing.
+    /// Default: `10`.
+    #[serde(default = "default_max_calls_per_phase")]
+    pub max_calls_per_phase: usize,
+}
+
+fn default_min_tool_calls() -> usize {
+    3
+}
+fn default_force_tool_iterations() -> usize {
+    2
+}
+fn default_max_nudges() -> usize {
+    3
+}
+fn default_simple_bypass() -> bool {
+    true
+}
+fn default_min_searches() -> usize {
+    2
+}
+fn default_min_fetches() -> usize {
+    2
+}
+fn default_max_calls_per_phase() -> usize {
+    10
+}
+
+impl Default for ToolPersistenceConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            min_tool_calls: default_min_tool_calls(),
+            force_tool_iterations: default_force_tool_iterations(),
+            max_nudges: default_max_nudges(),
+            validate_evidence: false,
+            simple_query_bypass: default_simple_bypass(),
+            phase_guidance: false,
+            min_searches: default_min_searches(),
+            min_fetches: default_min_fetches(),
+            max_calls_per_phase: default_max_calls_per_phase(),
+        }
+    }
 }
 
 fn default_max_tool_result_chars() -> usize {
@@ -1432,6 +1543,7 @@ impl Default for AgentConfig {
                 crate::agent::context_compressor::ContextCompressionConfig::default(),
             max_tool_result_chars: default_max_tool_result_chars(),
             keep_tool_context_turns: default_keep_tool_context_turns(),
+            tool_persistence: ToolPersistenceConfig::default(),
         }
     }
 }

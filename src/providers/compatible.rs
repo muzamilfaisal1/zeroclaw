@@ -2017,7 +2017,19 @@ impl Provider for OpenAiCompatibleProvider {
             reasoning_effort: self.reasoning_effort_for_model(model),
             tool_stream: self
                 .tool_stream_for_tools(tools.as_ref().is_some_and(|tools| !tools.is_empty())),
-            tool_choice: tools.as_ref().map(|_| "auto".to_string()),
+            tool_choice: if tools.is_some() {
+                let ov = crate::agent::loop_::TOOL_CHOICE_OVERRIDE
+                    .try_with(Clone::clone)
+                    .ok()
+                    .flatten();
+                Some(match ov.as_deref() {
+                    Some("any") => "required".to_string(),
+                    Some(v) => v.to_string(),
+                    None => "auto".to_string(),
+                })
+            } else {
+                None
+            },
             tools,
             max_tokens: self.max_tokens,
         };
@@ -2171,7 +2183,19 @@ impl Provider for OpenAiCompatibleProvider {
                 tool_stream: if options.enabled { Some(true) } else { None },
                 stream: Some(options.enabled),
                 tools: tools.clone(),
-                tool_choice: tools.as_ref().map(|_| "auto".to_string()),
+                tool_choice: if tools.is_some() {
+                    let ov = crate::agent::loop_::TOOL_CHOICE_OVERRIDE
+                        .try_with(Clone::clone)
+                        .ok()
+                        .flatten();
+                    Some(match ov.as_deref() {
+                        Some("any") => "required".to_string(),
+                        Some(v) => v.to_string(),
+                        None => "auto".to_string(),
+                    })
+                } else {
+                    None
+                },
                 max_tokens: self.max_tokens,
             })
         } else {
